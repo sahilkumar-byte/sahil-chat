@@ -9,6 +9,8 @@ from psycopg.rows import dict_row
 import os
 from werkzeug.utils import secure_filename
 from flask import send_from_directory
+from dotenv import load_dotenv
+load_dotenv()
 
 app = Flask(__name__)
 UPLOAD_FOLDER = "uploads"
@@ -23,7 +25,7 @@ app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 @app.route("/uploads/<filename>")
 def uploaded_file(filename):
     return send_from_directory(app.config["UPLOAD_FOLDER"], filename)
-app.config["SECRET_KEY"] = "sahil-chat-change-this-secret"
+app.config["SECRET_KEY"] = os.environ["SECRET_KEY"]
 socketio = SocketIO(app, async_mode="threading")
 
 DATABASE = "sahil_chat.db"
@@ -127,6 +129,10 @@ a { color: #075e54; }
 <p>Account nahi hai? <a href="/register">Register karo</a></p>
 {% else %}
 <p>Account hai? <a href="/login">Login karo</a></p>
+<div style="font-size:12px; color:#666; margin-top:15px; line-height:1.5;">
+    <b>Your Privacy Matters</b><br>
+    Your conversations on Sahil Chat may be reviewed by authorized administrators for security and moderation purposes. Please use Sahil Chat responsibly.
+</div>
 {% endif %}
 </div>
 </body>
@@ -186,6 +192,73 @@ def register():
 
 
 # LOGIN
+# ADMIN LOGIN
+@app.route("/admin-login", methods=["GET", "POST"])
+def admin_login():
+
+    if request.method == "POST":
+        username = request.form["username"].strip()
+        password = request.form["password"]
+
+        admin_username = os.environ.get("ADMIN_USERNAME")
+        admin_hash = os.environ.get("ADMIN_PASSWORD_HASH")
+
+        if (
+            username == admin_username
+            and admin_hash
+            and check_password_hash(admin_hash, password)
+        ):
+            session.clear()
+            session["is_admin"] = True
+            return redirect(url_for("admin_dashboard"))
+
+        return "Admin username ya password galat hai."
+
+    return """
+    <h2>Gita Manoj Admin Login</h2>
+    <form method="POST">
+        <input name="username" placeholder="Admin Username" required>
+        <input name="password" type="password" placeholder="Admin Password" required>
+        <button type="submit">Login</button>
+    </form>
+    """
+@app.route("/admin-logout")
+def admin_logout():
+    session.clear()
+    return redirect(url_for("admin_login"))
+
+@app.route("/admin")
+def admin_dashboard():
+
+    if not session.get("is_admin"):
+        return redirect(url_for("admin_login"))
+
+    conn = get_db()
+
+    users = conn.execute(
+        "SELECT id, username, last_seen FROM users ORDER BY id"
+    ).fetchall()
+
+    conn.close()
+
+    return render_template_string("""
+        <h1>Gita Manoj - Admin Panel</h1>
+        <a href="{{ url_for('admin_logout') }}">Logout</a>
+        <h3>Registered Users</h3>
+
+        {% for user in users %}
+            <div style="border:1px solid #ccc; padding:12px; margin:10px;">
+                <b>{{ user.username }}</b>
+                <p>User ID: {{ user.id }}</p>
+                <p>Last Seen: {{ user.last_seen }}</p>
+
+                <a href="{{ url_for('admin_user_chats', user_id=user.id) }}">
+                    View Chats
+                </a>
+            </div>
+        {% endfor %}
+    """, users=users)
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
 
@@ -1296,7 +1369,66 @@ def get_messages(user_id):
 
     return jsonify([dict(row) for row in result])
 
-# ONLINE USERS RECORD
+# ADMIN CHAT HISTORY
+@app.route("/admin/chat/<int:user_id>")
+def admin_user_chats(user_id):
+
+    if not session.get("is_admin"):
+        return redirect(url_for("admin_login"))
+
+    conn = get_db()
+
+    selected_user = conn.execute(
+        "SELECT id, username FROM users WHERE id = %s",
+        (user_id,)
+    ).fetchone()
+
+    if not selected_user:
+        conn.close()
+        return "User nahi mila", 404
+
+    chats = conn.execute("""
+        SELECT
+            m.sender_id,
+            s.username AS sender_name,
+            m.receiver_id,
+            r.username AS receiver_name,
+            m.message,
+            m.time
+        FROM messages m
+        JOIN users s ON s.id = m.sender_id
+        JOIN users r ON r.id = m.receiver_id
+        WHERE m.sender_id = %s OR m.receiver_id = %s
+        ORDER BY m.id
+    """, (user_id, user_id)).fetchall()
+
+    conn.close()
+
+    return render_template_string("""
+        <h2>Chat History: {{ selected_user.username }}</h2>
+
+        {% for chat in chats %}
+            <div style="border:1px solid #ccc; padding:10px; margin:8px;">
+                <b>{{ chat.sender_name }}</b>
+                to
+                <b>{{ chat.receiver_name }}</b>
+                {% if chat.message.startswith('PHOTO:') %}
+    <img src="{{ url_for('uploaded_file', filename=chat.message[6:]) }}"
+         style="max-width:250px; border-radius:10px;">
+
+{% elif chat.message.startswith('VOICE:') %}
+    <audio controls src="{{ url_for('uploaded_file', filename=chat.message[6:]) }}"></audio>
+
+{% else %}
+    <p>{{ chat.message }}</p>
+{% endif %}
+                <small>{{ chat.time }}</small>
+            </div>
+        {% endfor %}
+
+        <a href="{{ url_for('admin_dashboard') }}">Back to Admin</a>
+    """, selected_user=selected_user, chats=chats)
+
 # ONLINE USERS RECORD
 online_users = {}
 

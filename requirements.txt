@@ -4,3 +4,4 @@ gunicorn
 simple-websocket
 eventlet
 psycopg[binary]
+python-dotenv
